@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Squeaky The Mouse! - Rad Racer Style</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka+One&display=swap" rel="stylesheet">
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            touch-action: none; /* Prevent pull-to-refresh on mobile */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        canvas {
+            display: block;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        #branding {
+            text-align: center;
+            padding-top: 10px;
+            font-family: 'Fredoka One', cursive;
+            color: #FCD34D; /* Cheese yellow */
+            font-size: 3rem;
+            text-shadow: 4px 4px 0 #000;
+            z-index: 10;
+            /* Animation for fun */
+            animation: float 3s ease-in-out infinite;
+        }
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-5px); }
+        }
+        #score-board {
+            text-align: center;
+            padding: 10px;
+            color: #fff;
+            text-shadow: 2px 2px 0 #000;
+            font-size: 1.5rem;
+            font-weight: bold;
+            margin-bottom: auto; /* Push to top area below branding */
+        }
+        #game-over-screen {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            pointer-events: auto;
+            visibility: hidden;
+            opacity: 0;
+            transition: opacity 0.3s;
+            z-index: 20;
+        }
+        #game-over-screen.visible {
+            visibility: visible;
+            opacity: 1;
+        }
+        .btn {
+            background: #ef4444;
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-top: 20px;
+            font-weight: bold;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+            transition: transform 0.1s, background 0.2s;
+            font-family: 'Fredoka One', cursive;
+        }
+        .btn:active {
+            transform: scale(0.95);
+        }
+        .btn:hover {
+            background: #dc2626;
+        }
+        /* Touch zones for visual debugging if needed, currently transparent */
+        .touch-zone {
+            position: absolute;
+            height: 100%;
+            width: 33.33%;
+            top: 0;
+            /* border: 1px solid rgba(255,255,255,0.1); */
+        }
+        #mute-btn {
+            pointer-events: auto;
+            background: none;
+            border: none;
+            color: white;
+            font-size: 1.5rem;
+            opacity: 0.7;
+            cursor: pointer;
+            padding: 10px;
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas"></canvas>
+
+<div id="ui-layer">
+    <div id="branding">Squeaky The Mouse!</div>
+    <div id="score-board">SCORE: <span id="score">0</span></div>
+    
+    <!-- Touch zones overlay for clicking/tapping -->
+    <div style="position: absolute; top:0; left:0; width:100%; height:100%; display:flex; pointer-events: auto; z-index: 5;">
+        <div id="left-zone" class="touch-zone"></div>
+        <div id="center-zone" class="touch-zone" style="left: 33.33%;"></div>
+        <div id="right-zone" class="touch-zone" style="left: 66.66%;"></div>
+    </div>
+
+    <!-- Footer for Mute -->
+    <div style="text-align: right; padding: 10px; pointer-events: none;">
+        <button id="mute-btn">🔊</button>
+    </div>
+</div>
+
+<div id="game-over-screen">
+    <h1 class="text-6xl font-bold mb-4 text-red-500" style="font-family: 'Fredoka One', cursive;">SPLAT!</h1>
+    <p class="text-2xl mb-2">Score: <span id="final-score">0</span></p>
+    <button class="btn" id="restart-btn">RUN AGAIN</button>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const finalScoreEl = document.getElementById('final-score');
+    const gameOverScreen = document.getElementById('game-over-screen');
+    const restartBtn = document.getElementById('restart-btn');
+    const muteBtn = document.getElementById('mute-btn');
+
+    // --- AUDIO SYSTEM (Web Audio API) ---
+    const AudioSys = {
+        ctx: null,
+        muted: false,
+        motorOsc: null,
+        motorGain: null,
+        
+        init: function() {
+            if (this.ctx) return;
+            const AudioContext = window.AudioContext || window.webkitAudioContext;
+            this.ctx = new AudioContext();
+            this.startMotor();
+        },
+
+        toggleMute: function() {
+            this.muted = !this.muted;
+            if (this.ctx) {
+                if (this.muted) {
+                    this.ctx.suspend();
+                    muteBtn.textContent = '🔇';
+                } else {
+                    this.ctx.resume();
+                    muteBtn.textContent = '🔊';
+                }
+            }
+        },
+
+        playTone: function(freq, type, duration, vol = 0.1) {
+            if (!this.ctx || this.muted) return;
+            const osc = this.ctx.createOscillator();
+            const gainNode = this.ctx.createGain();
+            
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+            
+            gainNode.gain.setValueAtTime(vol, this.ctx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+
+            osc.connect(gainNode);
+            gainNode.connect(this.ctx.destination);
+            
+            osc.start();
+            osc.stop(this.ctx.currentTime + duration);
+        },
+
+        playSqueak: function() {
+            if (!this.ctx) this.init(); // Auto-init on interaction
+            // Frequency sweep for "squeak"
+            if (this.muted) return;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(800, this.ctx.currentTime);
+            osc.frequency.linearRampToValueAtTime(1200, this.ctx.currentTime + 0.1);
+            
+            gain.gain.setValueAtTime(0.1, this.ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + 0.1);
+
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start();
+            osc.stop(this.ctx.currentTime + 0.1);
+        },
+
+        playCrash: function() {
+            if (!this.ctx || this.muted) return;
+            // Low saw wave for crunch
+            this.playTone(60, 'sawtooth', 0.5, 0.3);
+            this.playTone(40, 'square', 0.4, 0.3);
+        },
+
+        playScore: function() {
+            if (!this.ctx || this.muted) return;
+            // High "ding"
+            this.playTone(1500, 'sine', 0.1, 0.05);
+        },
+
+        startMotor: function() {
+            if (this.motorOsc) return;
+            // Background rumble
+            this.motorOsc = this.ctx.createOscillator();
+            this.motorGain = this.ctx.createGain();
+            this.motorOsc.type = 'sawtooth';
+            this.motorOsc.frequency.value = 40;
+            this.motorGain.gain.value = 0.02; // Very quiet
+
+            // Lowpass filter to muffle it
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.value = 200;
+
+            this.motorOsc.connect(filter);
+            filter.connect(this.motorGain);
+            this.motorGain.connect(this.ctx.destination);
+            this.motorOsc.start();
+        },
+
+        updateMotor: function(speed) {
+            if (!this.motorOsc) return;
+            // Pitch goes up with speed
+            const targetFreq = 40 + (speed * 5);
+            this.motorOsc.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.1);
+        },
+
+        stopMotor: function() {
+            if (this.motorOsc) {
+                try {
+                    this.motorOsc.stop();
+                    this.motorOsc.disconnect();
+                } catch (e) {
+                    // Ignore if already stopped
+                }
+                this.motorOsc = null;
+                this.motorGain = null;
+            }
+        }
+    };
+
+    muteBtn.addEventListener('click', () => AudioSys.toggleMute());
+
+
+    // --- GAME LOGIC ---
+
+    // Game State
+    let gameActive = true;
+    let score = 0;
+    let speed = 5; // Base vertical speed
+    let lastTime = 0;
+    let frameCount = 0;
+
+    // Dimensions
+    let laneWidth;
+    let laneCenters = [];
+    
+    // Player (Mouse)
+    const player = {
+        lane: 1, // 0: Left, 1: Center, 2: Right
+        y: 0,
+        width: 60,
+        height: 80,
+        targetX: 0,
+        x: 0,
+        color: '#9ca3af'
+    };
+
+    // Obstacles (Dollies)
+    let obstacles = [];
+    const spawnRateBase = 60; // Frames between spawns roughly
+    let spawnTimer = 0;
+
+    // Road Markings
+    let roadOffsetY = 0;
+
+    // Initialization
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        
+        // Calculate lanes
+        const roadWidth = Math.min(canvas.width, 600); // Max road width
+        const roadX = (canvas.width - roadWidth) / 2;
+        laneWidth = roadWidth / 3;
+        
+        laneCenters = [
+            roadX + laneWidth * 0.5,
+            roadX + laneWidth * 1.5,
+            roadX + laneWidth * 2.5
+        ];
+
+        player.y = canvas.height - 150;
+        
+        // Snap player to current lane visually immediately on resize
+        player.targetX = laneCenters[player.lane];
+        player.x = player.targetX;
+    }
+
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Input Handling
+    function moveLeft() {
+        if (!gameActive) return;
+        if (AudioSys.ctx && AudioSys.ctx.state === 'suspended' && !AudioSys.muted) AudioSys.ctx.resume();
+        AudioSys.playSqueak();
+        if (player.lane > 0) player.lane--;
+    }
+
+    function moveRight() {
+        if (!gameActive) return;
+        if (AudioSys.ctx && AudioSys.ctx.state === 'suspended' && !AudioSys.muted) AudioSys.ctx.resume();
+        AudioSys.playSqueak();
+        if (player.lane < 2) player.lane++;
+    }
+
+    // Keyboard
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') moveLeft();
+        if (e.key === 'ArrowRight') moveRight();
+        // Init audio on first interaction if blocked
+        if (AudioSys.ctx && AudioSys.ctx.state === 'suspended' && !AudioSys.muted) {
+            AudioSys.ctx.resume();
+        }
+        if (!AudioSys.motorOsc && gameActive) AudioSys.startMotor();
+    });
+
+    // Touch/Click Zones
+    function handleTouch(laneIdx, e) {
+        e.preventDefault(); 
+        if (!gameActive) return;
+        
+        if (AudioSys.ctx && AudioSys.ctx.state === 'suspended' && !AudioSys.muted) AudioSys.ctx.resume();
+        if (!AudioSys.motorOsc) AudioSys.startMotor();
+
+        // Check if lane actually changed to play sound only on change? 
+        // Or just play sound on tap for feedback? Feedback is better.
+        AudioSys.playSqueak(); 
+        player.lane = laneIdx;
+    }
+
+    document.getElementById('left-zone').addEventListener('pointerdown', (e) => handleTouch(0, e));
+    document.getElementById('center-zone').addEventListener('pointerdown', (e) => handleTouch(1, e));
+    document.getElementById('right-zone').addEventListener('pointerdown', (e) => handleTouch(2, e));
+
+    restartBtn.addEventListener('click', () => {
+        // Ensure audio context is ready on restart click
+        if (!AudioSys.ctx) AudioSys.init();
+        if (AudioSys.ctx.state === 'suspended' && !AudioSys.muted) AudioSys.ctx.resume();
+        AudioSys.startMotor(); // Restart the engine
+        resetGame();
+    });
+
+    function resetGame() {
+        gameActive = true;
+        score = 0;
+        speed = 8;
+        obstacles = [];
+        player.lane = 1;
+        player.x = laneCenters[1];
+        scoreEl.innerText = '0';
+        gameOverScreen.classList.remove('visible');
+        requestAnimationFrame(gameLoop);
+    }
+
+    // Drawing Functions
+    function drawRoad() {
+        const roadWidth = laneWidth * 3;
+        const roadX = (canvas.width - roadWidth) / 2;
+
+        // Grass/Background
+        ctx.fillStyle = '#102A10'; // Dark Green
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Road Asphalt
+        ctx.fillStyle = '#333';
+        ctx.fillRect(roadX, 0, roadWidth, canvas.height);
+        
+        // Lane Borders
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(roadX, 0);
+        ctx.lineTo(roadX, canvas.height);
+        ctx.moveTo(roadX + roadWidth, 0);
+        ctx.lineTo(roadX + roadWidth, canvas.height);
+        ctx.stroke();
+
+        // Moving Dashed Lines
+        ctx.strokeStyle = '#F59E0B'; // Amber
+        ctx.lineWidth = 4;
+        ctx.setLineDash([40, 40]);
+        ctx.lineDashOffset = -roadOffsetY;
+
+        // Line 1
+        ctx.beginPath();
+        ctx.moveTo(roadX + laneWidth, 0);
+        ctx.lineTo(roadX + laneWidth, canvas.height);
+        ctx.stroke();
+
+        // Line 2
+        ctx.beginPath();
+        ctx.moveTo(roadX + laneWidth * 2, 0);
+        ctx.lineTo(roadX + laneWidth * 2, canvas.height);
+        ctx.stroke();
+
+        ctx.setLineDash([]); // Reset
+    }
+
+    function drawMouse(x, y, w, h) {
+        ctx.save();
+        ctx.translate(x, y);
+
+        // Tilt effect when moving
+        const tilt = (player.x - player.targetX) * 0.05;
+        ctx.rotate(tilt * Math.PI / 180);
+
+        // Shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.beginPath();
+        ctx.ellipse(0, h/2 - 5, w/1.8, h/2.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Body (Grey Egg shape)
+        ctx.fillStyle = '#9ca3af';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, w/2, h/2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Ears (Pink circles)
+        ctx.fillStyle = '#f472b6'; // Pink
+        ctx.beginPath();
+        ctx.arc(-w/2.5, -h/3, w/3, 0, Math.PI * 2); // Left ear
+        ctx.arc(w/2.5, -h/3, w/3, 0, Math.PI * 2);  // Right ear
+        ctx.fill();
+
+        // Inner Ears
+        ctx.fillStyle = '#fbcfe8'; // Light Pink
+        ctx.beginPath();
+        ctx.arc(-w/2.5, -h/3, w/5, 0, Math.PI * 2);
+        ctx.arc(w/2.5, -h/3, w/5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Eyes
+        ctx.fillStyle = 'black';
+        ctx.beginPath();
+        ctx.arc(-w/5, -h/6, 4, 0, Math.PI * 2);
+        ctx.arc(w/5, -h/6, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Nose
+        ctx.fillStyle = 'pink';
+        ctx.beginPath();
+        ctx.arc(0, h/3, 6, 0, Math.PI * 2);
+        ctx.fill();
+        
+        // Whiskers
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-10, h/3); ctx.lineTo(-35, h/3 - 5);
+        ctx.moveTo(-10, h/3 + 3); ctx.lineTo(-35, h/3 + 8);
+        ctx.moveTo(10, h/3); ctx.lineTo(35, h/3 - 5);
+        ctx.moveTo(10, h/3 + 3); ctx.lineTo(35, h/3 + 8);
+        ctx.stroke();
+
+        // Tail
+        ctx.strokeStyle = 'pink';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, h/2);
+        ctx.quadraticCurveTo(0, h/2 + 30, -20, h/2 + 40);
+        ctx.stroke();
+
+        ctx.restore();
+    }
+
+    function drawDolly(x, y, w, h) {
+        ctx.save();
+        ctx.translate(x, y);
+        
+        // Scale factor based on standard size
+        const s = w / 60; 
+
+        // Shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.4)';
+        ctx.fillRect(-w/2 + 5, h/2 - 10, w - 10, 15);
+
+        // The Hand Truck Frame (Red Metal)
+        ctx.fillStyle = '#b91c1c'; // Red
+        
+        // Vertical bars
+        ctx.fillRect(-w/3, -h/2, w/6, h); // Left bar
+        ctx.fillRect(w/6, -h/2, w/6, h);  // Right bar
+
+        // Horizontal bars (Cross braces)
+        ctx.fillStyle = '#991b1b'; // Darker red
+        ctx.fillRect(-w/3, -h/3, w/1.5, h/8); 
+        ctx.fillRect(-w/3, 0, w/1.5, h/8);
+        ctx.fillRect(-w/3, h/3, w/1.5, h/8);
+
+        // Handle at top
+        ctx.fillStyle = '#333'; // Grip
+        ctx.beginPath();
+        ctx.roundRect(-w/2, -h/2 - 5, w, 10, 5);
+        ctx.fill();
+
+        // Base Plate (The L part at bottom)
+        ctx.fillStyle = '#cbd5e1'; // Metal silver
+        ctx.beginPath();
+        ctx.moveTo(-w/2, h/2);
+        ctx.lineTo(w/2, h/2);
+        ctx.lineTo(w/2, h/2 - 15);
+        ctx.lineTo(-w/2, h/2 - 15);
+        ctx.fill();
+
+        // Wheels (Black circles on sides)
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.arc(-w/2 - 2, h/2 - 10, 12 * s, 0, Math.PI*2); // Left
+        ctx.arc(w/2 + 2, h/2 - 10, 12 * s, 0, Math.PI*2);  // Right
+        ctx.fill();
+        
+        // Wheel Hubs
+        ctx.fillStyle = '#ccc';
+        ctx.beginPath();
+        ctx.arc(-w/2 - 2, h/2 - 10, 4 * s, 0, Math.PI*2);
+        ctx.arc(w/2 + 2, h/2 - 10, 4 * s, 0, Math.PI*2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+
+    // Logic
+    function update() {
+        if (!gameActive) return;
+        
+        AudioSys.updateMotor(speed);
+
+        // Speed Progression
+        speed += 0.005; // Slowly increase speed
+        roadOffsetY = (roadOffsetY + speed) % 80; // 80 is sum of dash(40) + gap(40)
+
+        // Player Movement (Smooth Slide)
+        const target = laneCenters[player.lane];
+        const dx = target - player.x;
+        player.x += dx * 0.2; // Easing factor
+
+        // Spawn Obstacles
+        spawnTimer++;
+        // Formula: Higher speed = faster spawns, but clamp it so it's not impossible
+        const currentRate = Math.max(20, spawnRateBase - (speed * 2));
+        
+        if (spawnTimer > currentRate) {
+            spawnTimer = 0;
+            spawnObstacle();
+        }
+
+        // Update Obstacles
+        for (let i = obstacles.length - 1; i >= 0; i--) {
+            let obs = obstacles[i];
+            obs.y += speed;
+
+            // Collision Detection
+            // Simple bounding box with some padding for forgiveness
+            const pBox = {
+                x: player.x - player.width/3,
+                y: player.y - player.height/3,
+                w: player.width * 0.6,
+                h: player.height * 0.6
+            };
+            const oBox = {
+                x: obs.x - obs.width/3,
+                y: obs.y - obs.height/3,
+                w: obs.width * 0.6,
+                h: obs.height * 0.6
+            };
+
+            if (pBox.x < oBox.x + oBox.w &&
+                pBox.x + pBox.w > oBox.x &&
+                pBox.y < oBox.y + oBox.h &&
+                pBox.y + pBox.h > oBox.y) {
+                gameOver();
+            }
+
+            // Scoring (Passed obstacle)
+            if (!obs.passed && obs.y > player.y) {
+                score++;
+                scoreEl.innerText = score;
+                obs.passed = true;
+                AudioSys.playScore();
+            }
+
+            // Remove off-screen
+            if (obs.y > canvas.height + 100) {
+                obstacles.splice(i, 1);
+            }
+        }
+    }
+
+    function spawnObstacle() {
+        // Random lane
+        const rLane = Math.floor(Math.random() * 3);
+        const x = laneCenters[rLane];
+        
+        // Prevent unfair overlap (if last obstacle is too close in same lane)
+        // Simple check: check last added obstacle
+        if (obstacles.length > 0) {
+            const last = obstacles[obstacles.length - 1];
+            if (last.y < 150 && Math.abs(last.x - x) < 10) {
+                // Too close, abort spawn this frame
+                return;
+            }
+        }
+
+        obstacles.push({
+            x: x,
+            y: -100,
+            width: 70,
+            height: 90,
+            passed: false
+        });
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        drawRoad();
+
+        // Draw Player
+        drawMouse(player.x, player.y, player.width, player.height);
+
+        // Draw Obstacles
+        obstacles.forEach(obs => {
+            drawDolly(obs.x, obs.y, obs.width, obs.height);
+        });
+    }
+
+    function gameLoop(timestamp) {
+        if (!lastTime) lastTime = timestamp;
+        const deltaTime = timestamp - lastTime;
+        lastTime = timestamp;
+
+        update();
+        draw();
+
+        if (gameActive) {
+            requestAnimationFrame(gameLoop);
+        }
+    }
+
+    function gameOver() {
+        gameActive = false;
+        AudioSys.stopMotor(); // Cut the engine sound
+        AudioSys.playCrash();
+        finalScoreEl.innerText = score;
+        gameOverScreen.classList.add('visible');
+    }
+
+    // Start
+    resetGame();
+
+</script>
+</body>
+</html>
